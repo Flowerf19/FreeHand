@@ -18,6 +18,7 @@ DATA = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a
 URL = "data:image/png;base64," + DATA
 NATIVE = {"type": "image_url", "image_url": {"url": URL}}
 MISSING_URL = "Failed to deserialize the JSON body into the target type: messages[1].content: missing field `url`"
+NO_IMAGE_INPUT = "image input is not supported - hint: if this is unexpected, you may need to provide the mmproj"
 UNAVAILABLE = "[harness] image not sent: missing or invalid image URL or source."
 FORMS = [
     pytest.param(NATIVE, id="native"),
@@ -199,6 +200,52 @@ def test_rejected_image_data_is_removed_even_when_transcript_uses_another_shape(
     assert not any(p.get("type") in ("image_url", "image", "input_image") for p in parts(transcript(h)))
     assert {"type": "text", "text": providers.IMAGE_REMOVED} in parts(srv.requests[1]["messages"])
     assert len([e for e in journal(h) if e["kind"] == "image_strip"]) == 1
+
+
+def run_with_image(tmp_path, replies, edited=False):
+    """The image is attached by the user, or added by the model through a transcript edit."""
+    additions = messages(copy.deepcopy(NATIVE))
+    edit = {"tool_calls": [("bash", {"command": edit_command(additions)})]}
+    srv = FakeChat(([edit] if edited else []) + replies)
+    try:
+        h = make_session(tmp_path, srv.url, provider="openai-chat", model="fake", auth="none")
+        agent = load_runtime(h).Agent(h)
+        waits = []
+        agent._sleep = waits.append
+        agent.start()
+        if not edited:
+            agent.items.extend(additions)
+            agent.save_transcript()
+            agent.save_meta()
+        code = agent.run()
+    finally:
+        srv.close()
+    return code, h, srv.requests, waits
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["attached", "edited"])
+@pytest.mark.parametrize("status, message", [
+    pytest.param(500, NO_IMAGE_INPUT, id="llama.cpp"),
+    pytest.param(404, "No endpoints found that support image input", id="openrouter"),
+])
+def test_a_model_without_image_input_does_not_end_the_run(tmp_path, status, message, edited):
+    error = ("error", status, {"error": {"code": status, "message": message}})
+    code, h, requests, waits = run_with_image(tmp_path, [error, {"content": "recovered"}], edited)
+    assert code == 0 and meta(h)["finish_summary"] == "recovered"
+    assert len(requests) == (3 if edited else 2) and not waits
+    requests = requests[-2:]
+    assert NATIVE in parts(requests[0]["messages"]) and NATIVE not in parts(requests[1]["messages"])
+    assert message in json.dumps(requests[1]["messages"])
+    assert NATIVE not in parts(transcript(h))
+    assert len([e for e in journal(h) if e["kind"] == "image_strip"]) == 1
+
+
+def test_another_500_that_mentions_images_is_retried_with_the_image(tmp_path):
+    error = ("error", 500, {"error": {"message": "image encoder is overloaded", "type": "server_error"}})
+    code, h, requests, waits = run_with_image(tmp_path, [error, {"content": "described"}])
+    assert code == 0 and len(requests) == 2 and len(waits) == 1
+    assert all(NATIVE in parts(request["messages"]) for request in requests)
+    assert not [e for e in journal(h) if e["kind"] == "image_strip"]
 
 
 @pytest.mark.parametrize("rejection", [
