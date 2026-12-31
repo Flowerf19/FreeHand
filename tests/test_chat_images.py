@@ -18,7 +18,6 @@ DATA = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a
 URL = "data:image/png;base64," + DATA
 NATIVE = {"type": "image_url", "image_url": {"url": URL}}
 MISSING_URL = "Failed to deserialize the JSON body into the target type: messages[1].content: missing field `url`"
-NO_IMAGE_INPUT = "image input is not supported - hint: if this is unexpected, you may need to provide the mmproj"
 UNAVAILABLE = "[harness] image not sent: missing or invalid image URL or source."
 FORMS = [
     pytest.param(NATIVE, id="native"),
@@ -225,8 +224,13 @@ def run_with_image(tmp_path, replies, edited=False):
 
 @pytest.mark.parametrize("edited", [False, True], ids=["attached", "edited"])
 @pytest.mark.parametrize("status, message", [
-    pytest.param(500, NO_IMAGE_INPUT, id="llama.cpp"),
-    pytest.param(404, "No endpoints found that support image input", id="openrouter"),
+    (500, "This model does not support images."),
+    (403, "Image inputs are not supported by this model."),
+    (404, "No endpoints found that support image input"),
+    (500, "image input is not supported - hint: if this is unexpected, you may need to provide the mmproj"),
+    (500, "example-model is not a multimodal model"),
+    (422, "Invalid content type. image_url is only supported by certain models."),
+    (422, "unknown variant `image_url`, expected `text`"),
 ])
 def test_a_model_without_image_input_does_not_end_the_run(tmp_path, status, message, edited):
     error = ("error", status, {"error": {"code": status, "message": message}})
@@ -240,8 +244,11 @@ def test_a_model_without_image_input_does_not_end_the_run(tmp_path, status, mess
     assert len([e for e in journal(h) if e["kind"] == "image_strip"]) == 1
 
 
-def test_another_500_that_mentions_images_is_retried_with_the_image(tmp_path):
-    error = ("error", 500, {"error": {"message": "image encoder is overloaded", "type": "server_error"}})
+@pytest.mark.parametrize("message", [
+    "image encoder is overloaded", "example-vision-instruct is overloaded", "image generation is not supported",
+])
+def test_another_500_that_mentions_images_is_retried_with_the_image(tmp_path, message):
+    error = ("error", 500, {"error": {"message": message, "type": "server_error"}})
     code, h, requests, waits = run_with_image(tmp_path, [error, {"content": "described"}])
     assert code == 0 and len(requests) == 2 and len(waits) == 1
     assert all(NATIVE in parts(request["messages"]) for request in requests)

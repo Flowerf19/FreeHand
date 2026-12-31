@@ -616,8 +616,13 @@ def image_input_error(body: str) -> bool:
 
 
 def image_input_unsupported(body: str) -> bool:
-    """The model takes no images, said outside the usual 400/422: llama.cpp answers 500, OpenRouter 404."""
-    return bool(re.search(r"\bimage input is not supported\b|\bno endpoints found that support image input\b",
+    """The service says the model takes no images. Match the message: the status differs (400, 404, 422, 500)."""
+    # Naming an image or a vision model is not enough: an overloaded service does that too, and a retry can help there.
+    return bool(re.search(r"\b(?:images?|image inputs?|image content|vision|multimodal inputs?) (?:is|are) "
+                          r"(?:not supported|unsupported)\b|"
+                          r"(?:\bnot|n't) support (?:images|image inputs?|image content|image_url|vision|multimodal)\b|"
+                          r"\bno endpoints found that support image inputs?\b|\bnot a multimodal model\b|"
+                          r"\bimage_url is only supported by\b|\bunknown variant `image_url`",
                           error_detail(body), re.I))
 
 
